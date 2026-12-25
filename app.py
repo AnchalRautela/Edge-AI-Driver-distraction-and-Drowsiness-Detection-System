@@ -12,8 +12,6 @@ st.set_page_config(
 
 # --- Header & Sidebar Controls ---
 st.title("Edge AI Driver Safety and Monitoring System")
-st.caption("Startup and Entrepreneurship Assessment Project | Universal Edge AI Safety")
-
 with st.sidebar:
     st.header("Safety Controls")
     vehicle_type = st.selectbox(
