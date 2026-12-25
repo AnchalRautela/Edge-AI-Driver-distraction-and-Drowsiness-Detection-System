@@ -11,16 +11,18 @@ st.set_page_config(
 )
 
 st.title("Edge AI Driver Safety and Monitoring System")
-st.caption("Startup and Entrepreneurship Assessment Project | Real-Time Edge Vision")
 
 # Load OpenCV built-in Haar cascades (works offline, zero extra downloads)
-FACE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-EYE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml"
-)
-
+import os
+cascade_root=getattr(cv2,"data", None),"haarcascades",None)
+if not cascade_root or not os.path.exists(os.path.join(cascade_root,"haarcascade_frontalface_default.xml")):
+    cascade_root="/usr/share/opencv4/haarcascades"
+    FACE_CASCADE=cv2.CascadeClassifier(
+        os.path.join(cascade_root,"haarcascade_frontalface_default.xml")
+    )
+    EYE_CASCADE=cv2.CascadeClassifier(
+        os.path.join(cascade_root,"haarcascade_eye_tree_eyeglasses.xml")
+    )
 with st.sidebar:
     st.header("Safety Controls")
     vehicle_type = st.selectbox(
