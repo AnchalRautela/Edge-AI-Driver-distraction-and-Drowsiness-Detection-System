@@ -14,10 +14,15 @@ st.set_page_config(
 )
 
 st.title("Edge AI Driver Safety and Monitoring System")
+st.caption("Startup and Entrepreneurship Assessment Project | Real-Time Edge Vision")
 
 
 def load_cascade(filename: str):
     """Safely load OpenCV Haar cascades across local, Linux, and cloud environments."""
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    if not callable(cascade_cls):
+        return None
+
     candidates = []
     cv2_data = getattr(cv2, "data", None)
     haarcascades_dir = getattr(cv2_data, "haarcascades", None) if cv2_data else None
@@ -34,16 +39,19 @@ def load_cascade(filename: str):
 
     for path in candidates:
         if path and os.path.exists(path):
-            clf = cv2.CascadeClassifier(path)
-            if not clf.empty():
-                return clf
+            try:
+                clf = cascade_cls(path)
+                if clf is not None and not clf.empty():
+                    return clf
+            except Exception:
+                pass
 
     tmp_path = os.path.join("/tmp", filename)
     url = f"https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/{filename}"
     try:
         urllib.request.urlretrieve(url, tmp_path)
-        clf = cv2.CascadeClassifier(tmp_path)
-        if not clf.empty():
+        clf = cascade_cls(tmp_path)
+        if clf is not None and not clf.empty():
             return clf
     except Exception:
         pass
@@ -85,9 +93,12 @@ def process_driver_frame(
     gray_eq = cv2.equalizeHist(gray)
 
     if FACE_CASCADE is not None and EYE_CASCADE is not None:
-        faces = FACE_CASCADE.detectMultiScale(
-            gray_eq, scaleFactor=1.15, minNeighbors=5, minSize=(60, 60)
-        )
+        try:
+            faces = FACE_CASCADE.detectMultiScale(
+                gray_eq, scaleFactor=1.15, minNeighbors=5, minSize=(60, 60)
+            )
+        except Exception:
+            faces = ()
 
         if len(faces) == 0:
             distract_frames += 1
@@ -98,9 +109,12 @@ def process_driver_frame(
             cv2.rectangle(img, (x, y), (x + w, y + h), (255, 200, 0), 2)
 
             upper_face_gray = gray_eq[y : y + int(h * 0.6), x : x + w]
-            eyes = EYE_CASCADE.detectMultiScale(
-                upper_face_gray, scaleFactor=1.1, minNeighbors=4, minSize=(18, 18)
-            )
+            try:
+                eyes = EYE_CASCADE.detectMultiScale(
+                    upper_face_gray, scaleFactor=1.1, minNeighbors=4, minSize=(18, 18)
+                )
+            except Exception:
+                eyes = ()
 
             for (ex, ey, ew, eh) in eyes[:2]:
                 cv2.rectangle(
@@ -112,7 +126,6 @@ def process_driver_frame(
             else:
                 drowsy_frames = max(0, drowsy_frames - 1)
     else:
-        # Safe fallback if XML cascades could not be loaded on the host
         mean_brightness = float(np.mean(gray))
         if mean_brightness < 35.0:
             drowsy_frames += 1
@@ -186,7 +199,7 @@ with tab_live:
 
     if camera_mode == "Live Camera (Low-Bandwidth WebRTC)":
         ctx = webrtc_streamer(
-            key="edge-driver-monitor-v3",
+            key="edge-driver-monitor-v4",
             video_processor_factory=DriverSafetyProcessor,
             rtc_configuration=RTCConfiguration(
                 {
