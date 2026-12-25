@@ -4,3 +4,4 @@ av
 opencv-python-headless>=4.8.0
 numpy<2
 pandas
+pyarrow<18
