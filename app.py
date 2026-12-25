@@ -10,88 +10,192 @@ st.set_page_config(
     layout="wide",
 )
 
-# --- Header & Sidebar Controls ---
 st.title("Edge AI Driver Safety and Monitoring System")
+st.caption("Startup and Entrepreneurship Assessment Project | Real-Time Edge Vision")
+
+# Load OpenCV built-in Haar cascades (works offline, zero extra downloads)
+FACE_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+)
+EYE_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml"
+)
+
 with st.sidebar:
     st.header("Safety Controls")
     vehicle_type = st.selectbox(
         "Vehicle Segment",
         ["Personal Car", "Cab / Ride-Hailing", "Delivery Van", "Bus", "Commercial Truck"],
     )
-    sensitivity = st.slider("Alert Sensitivity Threshold (frames)", 5, 60, 20)
+    drowsy_threshold = st.slider("Drowsy Alert Sensitivity (frames)", 5, 40, 12)
+    distract_threshold = st.slider("Distraction Alert Sensitivity (frames)", 5, 40, 15)
     camera_mode = st.radio(
         "Camera Mode",
-        ["Live Stream (WebRTC)", "Snapshot Fallback"],
+        ["Live Camera (Low-Bandwidth WebRTC)", "Snapshot Fallback"],
     )
-    st.divider()
-    st.markdown("**Deployment Note:** Processing runs on browser/edge frames with zero `cv2.VideoCapture(0)` server dependency.")
+    st.info("Tip: If Wi-Fi drops WebRTC, use a mobile hotspot or switch to Snapshot Fallback.")
 
 
-def analyze_frame_for_fatigue(img: np.ndarray, closed_frames: int, threshold: int) -> tuple[np.ndarray, int, str]:
-    """Lightweight OpenCV edge check (v1.0 placeholder for EAR / MediaPipe v2.0)."""
+def process_driver_frame(
+    img: np.ndarray,
+    drowsy_frames: int,
+    distract_frames: int,
+    drowsy_limit: int,
+    distract_limit: int,
+    segment: str,
+) -> tuple[np.ndarray, int, int, str, str]:
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    mean_brightness = float(np.mean(gray))
+    gray = cv2.equalizeHist(gray)
 
-    # Replace this heuristic with Eye Aspect Ratio (EAR) or head-pose logic in v2.0
-    if mean_brightness < 35.0:
-        closed_frames += 1
+    faces = FACE_CASCADE.detectMultiScale(
+        gray, scaleFactor=1.15, minNeighbors=5, minSize=(60, 60)
+    )
+
+    if len(faces) == 0:
+        # Face turned away / looking down -> Distraction counter
+        distract_frames += 1
+        drowsy_frames = max(0, drowsy_frames - 1)
     else:
-        closed_frames = max(0, closed_frames - 1)
+        distract_frames = 0
+        # Check largest detected face for open eyes
+        x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+        cv2.rectangle(img, (x, y), (x + w, y + h), (255, 200, 0), 2)
 
-    if closed_frames >= threshold:
-        status = "ALERT: FATIGUE / LOW-LIGHT"
-        color = (0, 0, 255)
+        upper_face_gray = gray[y : y + int(h * 0.6), x : x + w]
+        eyes = EYE_CASCADE.detectMultiScale(
+            upper_face_gray, scaleFactor=1.1, minNeighbors=4, minSize=(18, 18)
+        )
+
+        for (ex, ey, ew, eh) in eyes[:2]:
+            cv2.rectangle(
+                img, (x + ex, y + ey), (x + ex + ew, y + ey + eh), (0, 255, 0), 2
+            )
+
+        if len(eyes) == 0:
+            drowsy_frames += 1
+        else:
+            drowsy_frames = max(0, drowsy_frames - 1)
+
+    # Determine status & driver instruction banner
+    if drowsy_frames >= drowsy_limit:
+        status = "DROWSY ALERT"
+        instruction = "DRIVER IS FEELING DROWSY! Pull over & take a break."
+        banner_color = (0, 0, 220)  # Red
+    elif distract_frames >= distract_limit:
+        status = "DISTRACTED ALERT"
+        instruction = "DRIVER IS DISTRACTED! Keep eyes on the road."
+        banner_color = (0, 140, 255)  # Orange
     else:
-        status = "ACTIVE / MONITORING"
-        color = (0, 200, 0)
+        status = "ACTIVE & SAFE"
+        instruction = "Driver attentive. Safe driving."
+        banner_color = (0, 170, 0)  # Green
 
-    cv2.putText(img, f"Segment: {vehicle_type}", (18, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-    cv2.putText(img, f"Status: {status}", (18, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2)
-    cv2.putText(img, f"Frames: {closed_frames}/{threshold}", (18, 96), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
-    return img, closed_frames, status
+    # Draw top warning banner directly on video feed
+    h_img, w_img = img.shape[:2]
+    cv2.rectangle(img, (0, 0), (w_img, 54), banner_color, -1)
+    cv2.putText(
+        img,
+        f"{status}: {instruction}",
+        (10, 22),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.52,
+        (255, 255, 255),
+        2,
+    )
+    cv2.putText(
+        img,
+        f"{segment} | Drowsy: {drowsy_frames}/{drowsy_limit} | Distract: {distract_frames}/{distract_limit}",
+        (10, 44),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        (255, 255, 255),
+        1,
+    )
+
+    return img, drowsy_frames, distract_frames, status, instruction
 
 
-class FatigueMonitorProcessor(VideoProcessorBase):
+class DriverSafetyProcessor(VideoProcessorBase):
     def __init__(self) -> None:
-        self.closed_frames = 0
-        self.threshold = 20
+        self.drowsy_frames = 0
+        self.distract_frames = 0
+        self.drowsy_limit = 12
+        self.distract_limit = 15
+        self.segment = "Personal Car"
 
     def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
         img = frame.to_ndarray(format="bgr24")
-        annotated, self.closed_frames, _ = analyze_frame_for_fatigue(
-            img, self.closed_frames, self.threshold
+        annotated, self.drowsy_frames, self.distract_frames, _, _ = process_driver_frame(
+            img,
+            self.drowsy_frames,
+            self.distract_frames,
+            self.drowsy_limit,
+            self.distract_limit,
+            self.segment,
         )
         return av.VideoFrame.from_ndarray(annotated, format="bgr24")
 
 
-# --- Main Workspaces ---
 tab_live, tab_analytics, tab_pitch = st.tabs(
-    ["Live Monitoring", "Fleet Analytics", "Startup Pitch"]
+    ["Live Driver Monitor", "Fleet Analytics", "Startup Pitch"]
 )
 
 with tab_live:
-    st.subheader(f"Cabin Feed — {vehicle_type}")
+    st.subheader(f"Live Cabin Feed — {vehicle_type}")
 
-    if camera_mode == "Live Stream (WebRTC)":
+    if camera_mode == "Live Camera (Low-Bandwidth WebRTC)":
         ctx = webrtc_streamer(
-            key="edge-driver-safety",
-            video_processor_factory=FatigueMonitorProcessor,
+            key="edge-driver-monitor-v2",
+            video_processor_factory=DriverSafetyProcessor,
             rtc_configuration=RTCConfiguration(
-                {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
+                {
+                    "iceServers": [
+                        {"urls": ["stun:stun.l.google.com:19302"]},
+                        {"urls": ["stun:stun1.l.google.com:19302"]},
+                    ]
+                }
             ),
-            media_stream_constraints={"video": True, "audio": False},
+            # Low resolution + 10 FPS prevents Wi-Fi drops and freezing
+            media_stream_constraints={
+                "video": {"width": {"ideal": 320}, "height": {"ideal": 240}, "frameRate": {"ideal": 10}},
+                "audio": False,
+            },
+            async_processing=True,
         )
         if ctx.video_processor:
-            ctx.video_processor.threshold = sensitivity
-        st.info("Click **START** and allow browser camera access. If venue Wi-Fi blocks WebRTC, switch to **Snapshot Fallback** in the sidebar.")
+            ctx.video_processor.drowsy_limit = drowsy_threshold
+            ctx.video_processor.distract_limit = distract_threshold
+            ctx.video_processor.segment = vehicle_type
+
+        st.markdown(
+            """
+            **How to demonstrate live to the panel:**
+            1. Click **START** and allow browser camera access.
+            2. Look straight at the camera with eyes open -> green box around eyes (**ACTIVE & SAFE**).
+            3. Close your eyes for ~1–2 seconds -> red banner appears: **`DRIVER IS FEELING DROWSY! Pull over & take a break.`**
+            4. Turn your head away from the screen -> orange banner appears: **`DRIVER IS DISTRACTED! Keep eyes on the road.`**
+            """
+        )
     else:
         snap = st.camera_input("Capture driver frame")
         if snap is not None:
             raw = np.asarray(bytearray(snap.getvalue()), dtype=np.uint8)
             bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-            annotated, frames_hit, status = analyze_frame_for_fatigue(bgr, sensitivity, sensitivity)
-            st.image(cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), caption=status, use_container_width=True)
-            st.write(f"Evaluated frame count against threshold: **{frames_hit}**")
+            annotated, _, _, status, instruction = process_driver_frame(
+                bgr,
+                drowsy_threshold,
+                distract_threshold,
+                drowsy_threshold,
+                distract_threshold,
+                vehicle_type,
+            )
+            if "DROWSY" in status:
+                st.error(instruction)
+            elif "DISTRACTED" in status:
+                st.warning(instruction)
+            else:
+                st.success(instruction)
+            st.image(cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), use_container_width=True)
 
 with tab_analytics:
     st.subheader("Telemetry & Safety Benchmarks")
@@ -111,12 +215,12 @@ with tab_analytics:
     st.line_chart(chart_df)
 
 with tab_pitch:
-    st.subheader("Why It Matters (India Road Safety Context)")
+    st.subheader("Startup & Entrepreneurship Overview")
     st.markdown(
         """
-        - **Annual burden:** ~5.13 lakh road accidents and ~1.83 lakh deaths per year in India.
+        - **Annual burden (India):** ~5.13 lakh road accidents and ~1.83 lakh deaths per year.
         - **Fatigue & distraction:** Drowsiness drives 16–20% of crashes (up to 40% on highways); distraction adds over 1.51 lakh reported incidents.
         - **Universal fit:** Built for personal cars, cabs, delivery vans, buses, and trucks without heavy proprietary hardware.
-        - **Roadmap:** v1.0 OpenCV temporal frame thresholding today -> v2.0 EAR facial landmarks, head pose, and TinyML/MediaPipe.
+        - **Roadmap:** v1.0 OpenCV Haar & temporal thresholding today -> v2.0 Eye Aspect Ratio (EAR), head pose, and TinyML/MediaPipe.
         """
     )
