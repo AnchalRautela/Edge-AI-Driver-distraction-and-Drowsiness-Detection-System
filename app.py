@@ -14,7 +14,7 @@ st.title("Edge AI Driver Safety and Monitoring System")
 
 # Load OpenCV built-in Haar cascades (works offline, zero extra downloads)
 import os
-cascade_root=getattr(cv2,"data", None),"haarcascades",None)
+cascade_root = getattr(getattr(cv2,"data", None),"haarcascades",None)
 if not cascade_root or not os.path.exists(os.path.join(cascade_root,"haarcascade_frontalface_default.xml")):
     cascade_root="/usr/share/opencv4/haarcascades"
     FACE_CASCADE=cv2.CascadeClassifier(
